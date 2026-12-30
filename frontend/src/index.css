@@ -1,0 +1,41 @@
+@import "tailwindcss";
+@import "@fontsource-variable/onest";
+@import "@fontsource-variable/bricolage-grotesque";
+
+@theme {
+  --font-sans: "Onest Variable", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Onest Variable", system-ui, sans-serif;
+  --color-ink: #14211f;
+  --color-muted: #586864;
+  --color-line: #e1e8e6;
+  --color-canvas: #f4f7f6;
+  --color-brand: #0b5d52;
+  --color-brand-dark: #084a41;
+  --color-mint: #dcf3e8;
+  --color-gold: #f2b33d;
+  --color-chat: #e9f0ee;
+  --animate-rise: rise 0.28s ease-out both;
+  --animate-dot: dot 1.2s ease-in-out infinite;
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  @keyframes dot { 0%, 60%, 100% { opacity: 0.35; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+}
+
+:root { color-scheme: light; }
+html, body, #root { height: 100%; }
+body { @apply bg-canvas font-sans text-ink antialiased; }
+h1, h2 { @apply font-display; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+@layer base {
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+}
+
+/* Wallpaper: speech bubble, briefcase, graduation cap, resume, code and spark. */
+.doodles {
+  background-color: var(--color-chat);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' fill='none' stroke='%230b5d52' stroke-opacity='.1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 24h30v20H36l-8 7v-7h-6z'/%3E%3Cg transform='rotate(-10 120 40)'%3E%3Crect x='104' y='32' width='32' height='21' rx='3'/%3E%3Cpath d='M114 32v-5h12v5M104 41h32'/%3E%3C/g%3E%3Cpath d='M172 88l20-9 20 9-20 9zM180 92v10c7 5 17 5 24 0V92'/%3E%3Cg transform='rotate(8 44 118)'%3E%3Cpath d='M32 100h17l8 8v28H32z'/%3E%3Cpath d='M38 114h12M38 121h12M38 128h7'/%3E%3C/g%3E%3Cpath d='M112 112l-9 9 9 9M128 112l9 9-9 9'/%3E%3Cpath d='M174 158c1 9 4 12 13 13-9 1-12 4-13 13-1-9-4-12-13-13 9-1 12-4 13-13z'/%3E%3Cpath d='M84 176a14 14 0 1 1 10 4M88 186l5-6-7-3'/%3E%3Ccircle cx='28' cy='194' r='3'/%3E%3Ccircle cx='150' cy='14' r='2'/%3E%3Ccircle cx='82' cy='78' r='2.5'/%3E%3C/svg%3E");
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+}

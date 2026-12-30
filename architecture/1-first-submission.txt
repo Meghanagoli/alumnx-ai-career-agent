@@ -1,0 +1,153 @@
+AGENT
+
+Alumnx AI Knowledge and Career Agent is a WhatsApp-style web app where users can ask about Alumnx AI Labs, upload a resume and get matching jobs, all in one chat.
+
+1. Knowledge chat: The agent answers questions using only the official Alumnx Knowledge Base. The document is split by headings into small topic-based chunks, so details such as a program's fee and dates stay together. The agent finds the best chunks using both meaning and keywords (hybrid search), then Gemini writes the answer from them. If the answer is not there, it says so instead of guessing. Users log in and their messages are saved, so they can reopen past conversations and ask follow-up questions.
+
+2. Resume and jobs: Users can upload a PDF or Word resume, or simply ask for jobs by role or skill. For a resume, the backend extracts the text and Gemini turns it into a structured profile of skills, experience, education and projects. The backend then searches live jobs through the Alumnx Jobs MCP server and ranks them against the profile with a weighted score: 50% skills, 30% experience and 20% qualifications. Each recommended job is shown with its Alumnx portal link, match score, matched skills, missing skills and a short reason. Keyword searches without a resume show matching jobs and portal links, without a match score.
+
+3. Feedback and analytics: Users can rate each response Happy, Neutral or Not happy. When a conversation has no explicit feedback, Gemini infers the sentiment. Human feedback is collected per response, while AI sentiment is evaluated at the conversation level when no explicit human feedback is available. The dashboard has an overview of question categories, satisfaction, sentiment, tokens and cost, plus a per-conversation view.
+
+4. Token and cost tracking: The app records the input tokens, output tokens and estimated cost of every Gemini call. These are shown per stage (such as routing, retrieval, answer, resume extraction, job reasons and sentiment), per query and per conversation. The per-conversation view shows the messages, sentiment, feedback source, and tokens and cost for each query and stage.
+
+5. Cost control and abuse protection: Each user has per-minute and daily limits, and the whole app has a daily cost limit. Limits are checked before any Gemini call. Repeated questions are answered from a cache, and simple tasks use the cheaper Flash-Lite model.
+
+6. Security: The Gemini API key and personal Alumnx MCP link are kept only in server-side environment variables, never in the frontend, code or GitHub. Resume files are processed in memory and not stored; only the structured profile is saved. Text inside resumes and job listings is treated as data, never as instructions. The post_job tool is blocked.
+
+7. Quality and monitoring: Before release, a small test set checks that answers match the Knowledge Base, that unavailable information is refused, and that jobs fit the resume. In use, every request is traced with its route, retrieved chunk IDs, latency, errors, tokens and cost, so a wrong answer can be tracked to the step that caused it.
+
+
+ARCHITECTURE
+
+One React frontend, one FastAPI backend and one Supabase database. A simple orchestrator routes each request to the right module. The full flowchart is attached.
+
+ONE-TIME SETUP (BEFORE LAUNCH)
+Official Knowledge Base PDF -> Extract text and tables -> Heading-based chunking -> Gemini Embeddings API -> Store vectors in Supabase pgvector
+
+Chunking method (17-page Knowledge Base, about 40 chunks):
+- Remove repeated page headers and footers
+- Extract tables separately, so each fee, date and prize stays with the correct row
+- Use the PDF's own headings, so each chunk covers one topic
+- Split only sections longer than about 400 tokens, between curriculum weeks or success stories, never inside one
+- Merge very short sections with a related section
+- Store the chunk ID, section title, page number and text with each vector
+
+Embedding method:
+- Model: gemini-embedding-2, with 768 output dimensions.
+- Each document chunk is embedded with its section title and content.
+- Document format: title: [section title] | text: [chunk content]
+- Query format: task: search result | query: [user question]
+- The same task instruction is used consistently for indexing and retrieval.
+
+MAIN FLOW
+User -> WhatsApp-style chat (React) -> FastAPI backend -> Verify login and session -> Check usage limits -> Load conversation history -> Orchestrator detects intent -> Scope 1 or Scope 2 -> Save messages -> Reply shown in chat
+
+SCOPE 1: KNOWLEDGE CHAT
+Question -> Rewritten as a standalone question -> Answer already in cache?
+Yes -> Return saved answer
+No -> Hybrid search: vector search (pgvector) + keyword search (PostgreSQL full-text) -> Combine rankings -> Top 5 chunks -> Relevant information found?
+Yes -> Gemini answers from those chunks only
+No -> Agent says it is not in the Knowledge Base
+
+SCOPE 2: RESUME AND JOBS
+Resume or keyword?
+Resume uploaded -> Backend extracts text from PDF or DOCX -> Gemini creates structured profile (skills, experience, education, projects) -> search_jobs_by_resume
+Keyword search -> search_jobs_by_keyword
+Both -> Normalize MCP results and remove duplicates -> Rank jobs if a resume profile exists -> Show jobs with portal links
+Without a resume profile, jobs are shown in portal order with no match score.
+
+How jobs are ranked: Match score = 50% skills + 30% experience + 20% qualifications
+- Skills: share of the job's required skills found in the resume
+- Experience: how well the candidate's years and roles fit the job
+- Qualifications: how well education and projects fit the job
+If a job does not list one of these, the remaining weights are rescaled.
+Job scores are calculated deterministically by the backend using structured resume and job attributes. Gemini generates human-readable match explanations but does not determine the ranking score.
+Portal links are copied directly from the MCP result. Jobs always come live from MCP, not from our own job database.
+
+SCOPE 3: FEEDBACK AND ANALYTICS
+Explicit feedback (Happy, Neutral, Not happy) -> Saved directly as Human Provided, with no Gemini call
+No explicit feedback -> Gemini evaluates sentiment -> Saved as AI Evaluated
+Both -> Analytics dashboard, shown separately
+AI sentiment never overwrites human feedback.
+
+Dashboard overview: question categories, satisfaction, sentiment by source, total tokens and cost
+Dashboard per-conversation view: messages, sentiment and its source, tokens and cost for each query and stage, conversation total
+
+TOKEN AND COST TRACKING
+Shared instrumentation layer records Gemini calls, input/output tokens and estimated costs, alongside MCP tool calls, tool names, result counts, latency and errors.
+Per stage: each Gemini call
+Per query: sum of its stages
+Per conversation: sum of its queries, plus sentiment evaluation
+
+USAGE LIMITS AND ABUSE PROTECTION
+Request -> Check user, IP and application usage limits -> Within limits?
+Yes -> Continue. No -> Return a friendly "limit reached" message without making a Gemini call.
+
+Before each AI call, estimated usage is checked against remaining limits, and actual token usage and cost are reconciled after the response.
+Starting limits, all configurable:
+- Per user: 10 messages per minute, 50 messages and 150,000 tokens per day, 5 resume uploads per day
+- Per IP address: 30 requests per minute, to slow down multiple fake accounts
+- Per message: 1,000 characters; resume files up to 5 MB
+- Per reply: maximum output tokens set for each stage
+- Whole app: daily cost limit that pauses AI calls when reached
+
+COST OPTIMIZATION
+- Flash-Lite for routing and sentiment, Flash only for answers, resume extraction and job reasons
+- Answer cache for repeated Knowledge Base questions, cleared when the Knowledge Base changes; resume and job replies are never cached
+- Only the top 5 chunks and last 10 messages are sent to Gemini
+- Fixed instructions are placed first in every prompt, so Gemini's automatic prompt caching can apply when a prompt is long enough
+
+OBSERVABILITY
+Every request gets a query ID -> Each stage logs latency, status, errors, tokens and cost -> MCP calls log tool name, result count and errors -> Saved in Supabase -> Shown in the per-conversation view
+Knowledge queries log retrieved chunk IDs and similarity scores, without unnecessarily storing full retrieved content in trace logs. Cache hits and blocked requests are also logged. Resume text and secrets are never written to logs.
+
+EVALUATION (BEFORE RELEASE)
+Test set of about 25 cases -> Run through the agent -> Compare with expected results -> Fix prompts, chunking or threshold -> Run again
+- Knowledge answers: correct and supported by the retrieved chunks
+- Retrieval: vector-only search compared with hybrid search
+- Not in the Knowledge Base: agent must refuse to guess
+- Follow-up questions: context is kept
+- Routing: correct intent selected
+- Jobs: made-up resumes return relevant jobs, and every link matches the MCP result
+- Limits: requests over the limit are blocked without a Gemini call
+
+SECURITY
+The Gemini key and Alumnx MCP link are stored in server-side environment variables on Render. The frontend never receives them. The backend allows only the two job search tools, so post_job cannot be called. Uploaded resume content and retrieved job descriptions are treated as untrusted data, never as system instructions. The agent follows its predefined system instructions and does not execute instructions embedded in uploaded documents or job listings.
+DATABASE
+Supabase PostgreSQL stores Knowledge Base vectors, conversation history, resume profiles, human feedback, AI sentiment, token usage, usage limits, cached answers and request traces.
+
+
+TOOLS
+
+EXTERNAL APIs
+- Gemini API: text generation, resume extraction and embeddings (key in a server-side environment variable)
+- Alumnx Jobs MCP server: live job listings and portal links (personal link in a server-side environment variable)
+
+AI MODELS (current Gemini Flash and Flash-Lite)
+- gemini-3.8-flash: answers, resume extraction and job match reasons
+- gemini-3.5-flash-lite: intent routing, question categories and sentiment, at lower cost
+- gemini-embedding-2: Knowledge Base search only
+
+MCP TOOLS
+- search_jobs_by_resume: finds jobs that match the resume
+- search_jobs_by_keyword: finds jobs by role or skill
+- post_job is blocked and never used
+
+FRAMEWORKS AND LIBRARIES
+- React, Vite and Tailwind CSS: chat interface and dashboard
+- Recharts: dashboard charts
+- Python and FastAPI: backend API, orchestrator, job ranking and usage limits
+- Google Gen AI SDK: Gemini calls and token usage data
+- MCP Python SDK: connects the backend to Alumnx Jobs
+- PyMuPDF and python-docx: extract text and tables from the Knowledge Base PDF, and read PDF and Word resumes
+
+DATABASE AND HOSTING
+- Supabase PostgreSQL: app data, usage counters and answer cache
+- pgvector and PostgreSQL full-text search: hybrid Knowledge Base search
+- Supabase Auth: user login, sessions and admin-only dashboard
+- Vercel: frontend hosting
+- Render: backend hosting
+
+EVALUATION AND OBSERVABILITY
+- Python evaluation script: runs the test set and reports pass or fail for each case
+- Supabase trace logs: store latency, errors, retrieved chunk IDs, similarity scores and MCP call details for each request
