@@ -13,6 +13,7 @@ services:
     envVars:
       - { key: PYTHON_VERSION, value: 3.10.11 }
       - { key: GEMINI_API_KEY, sync: false }
+      - { key: GEMINI_BASE_URL, value: https://fde-talent-hunt-geminikeys.onrender.com }
       - { key: ALUMNX_MCP_URL, sync: false }
       - { key: DATABASE_URL, sync: false }
       - { key: SUPABASE_URL, sync: false }

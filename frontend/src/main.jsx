@@ -18,11 +18,15 @@ function App() {
   const [error, setError] = useState('')
   const [slow, setSlow] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [recovering, setRecovering] = useState(false)
   const userId = session?.user.id
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session))
-    const { data } = supabase.auth.onAuthStateChange((_event, next) => setSession(next))
+    const { data } = supabase.auth.onAuthStateChange((event, next) => {
+      if (event === 'PASSWORD_RECOVERY') setRecovering(true)
+      setSession(next)
+    })
     return () => data.subscription.unsubscribe()
   }, [])
 
@@ -41,7 +45,8 @@ function App() {
   }, [userId, attempt])
 
   if (session === undefined) return null
-  if (!session) return <Login />
+  if (session && recovering) return <Login key="reset" recovering onRecovered={() => setRecovering(false)} />
+  if (!session) return <Login key="login" />
   if (!me) {
     return (
       <main className="grid h-full content-center justify-items-center gap-5 p-6 text-center">

@@ -3,22 +3,48 @@ import { supabase } from './supabase'
 
 const BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')
 
-export async function api(path, { method = 'GET', json, form } = {}) {
+// onStatus: receives short progress texts while the agent works.
+export async function api(path, { method = 'GET', json, form, onStatus } = {}) {
   const { data } = await supabase.auth.getSession()
   const headers = { Authorization: `Bearer ${data.session?.access_token}` }
   if (json) headers['Content-Type'] = 'application/json'
+  if (onStatus) headers.Accept = 'application/x-ndjson'
   let response
   try {
     response = await fetch(`${BASE}/api${path}`, { method, headers, body: json ? JSON.stringify(json) : form })
   } catch {
     throw new Error('Could not reach the server. Please try again in a minute.')
   }
+  if (response.ok && onStatus) return readSteps(response, onStatus)
   const body = await response.json().catch(() => null)
   if (!response.ok) {
     if (response.status === 401) await supabase.auth.signOut()
     throw new Error(typeof body?.detail === 'string' ? body.detail : 'Something went wrong. Please try again.')
   }
   return body
+}
+
+async function readSteps(response, onStatus) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      buffer += value ?? ''
+      const lines = buffer.split('\n')
+      buffer = lines.pop()
+      for (const line of lines) {
+        const step = JSON.parse(line)
+        if (step.error) throw Object.assign(new Error(step.error), { shown: true })
+        if (step.result) return step.result
+        onStatus(step.status)
+      }
+      if (done) break
+    }
+  } catch (error) {
+    if (error.shown) throw error
+  }
+  throw new Error('The connection was lost. Please try again.')
 }
 
 export const number = (value) => (value ?? 0).toLocaleString('en-IN')

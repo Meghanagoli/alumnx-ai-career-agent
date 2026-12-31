@@ -1,5 +1,6 @@
 """Real local Postgres, fake Gemini and a fake in-process jobs portal. No keys or network needed."""
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -54,6 +55,12 @@ class FakeGemini:
     def text(self, value: str):
         self.queue.append([types.Part(text=value)])
 
+    def kb(self, answer: str, found: str = "full", used: tuple = (1,)):
+        self.text(json.dumps({"answer": answer, "found": found, "used_results": used}))
+
+    def tools(self, *calls):
+        self.queue.append([types.Part(function_call=types.FunctionCall(id=str(i), name=n, args=a)) for i, (n, a) in enumerate(calls)])
+
     def tool(self, name: str, **args):
         self.queue.append([types.Part(function_call=types.FunctionCall(id="c1", name=name, args=args), thought_signature=b"sig")])
 
@@ -74,7 +81,7 @@ class FakeGemini:
 @pytest.fixture(scope="session", autouse=True)
 def database():
     folder = Path(tempfile.mkdtemp(prefix="alumnx_pg_"))
-    server = pgserver.get_server(folder)
+    server = pgserver.get_server(folder, cleanup_mode="delete")
     get_settings().database_url = server.get_uri()
     db.run(Path(__file__).parent.parent.joinpath("schema.sql").read_text())
     yield

@@ -4,6 +4,9 @@ import re
 from .jobs import Job
 from .resume import ResumeProfile
 
+# Match scores, out of 100.
+STRONG = 50
+POOR = 25
 WEIGHTS = {"skills": 0.5, "experience": 0.3, "qualifications": 0.2}
 
 ALIASES = {
@@ -38,6 +41,18 @@ def canonical(skill: str) -> str:
     return ALIASES.get(skill, skill)
 
 
+NAMES = {n.lower(): n for n in (
+    "FastAPI SQL MySQL PostgreSQL MongoDB LLM RAG NLP MCP AWS GCP HTML CSS PHP iOS JavaScript TypeScript GraphQL DevOps MLOps CI/CD "
+    "PyTorch TensorFlow NumPy LangChain LangGraph CrewAI OpenAI Node.js Next.js scikit-learn pandas AI ML").split()}
+NAMES |= {"generative ai": "Generative AI", "rest apis": "REST APIs", "power bi": "Power BI", "ai agents": "AI Agents"}
+
+
+def display(skill: str, job: Job) -> str:
+    """"fastapi" is shown as "FastAPI", or otherwise as the portal wrote it."""
+    original = next((s for s in job.skills if canonical(s) == skill), None)
+    return NAMES.get(skill) or original or skill.title()
+
+
 def _mentions(text: str, skill: str) -> bool:
     return re.search(rf"(?<![\w+#.]){re.escape(skill)}(?![\w+#])", text) is not None
 
@@ -58,6 +73,11 @@ def _degree(text: str) -> int | None:
     return next((level for level, pattern in DEGREES if re.search(pattern, text, re.I)), None)
 
 
+def _years_short(profile: ResumeProfile, job: Job) -> float:
+    """How many more years the job asks for. If it does not say, it is treated as one year."""
+    return 1 if job.min_years is None else max(0, job.min_years - profile.total_years)
+
+
 def score(profile: ResumeProfile, job: Job) -> dict:
     """Without any known skills there is no score, because experience alone says little about the fit.
     If experience or qualifications are not stated, the other weights are rescaled."""
@@ -72,9 +92,11 @@ def score(profile: ResumeProfile, job: Job) -> dict:
     roles = [_words(t) for t in [profile.headline, *(e.title for e in profile.experience)] if t]
     fit = [max((len(title & r) / len(title) for r in roles), default=0)] if title and roles else []
     if job.min_years is not None:
-        fit.append(1.0 if job.min_years <= profile.total_years else profile.total_years / job.min_years)
-    if fit:
-        parts["experience"] = sum(fit) / len(fit)
+        years = 1.0 if job.min_years <= profile.total_years else profile.total_years / job.min_years
+        # A matching title cannot make up for too few years.
+        parts["experience"] = min(years, sum([*fit, years]) / len([*fit, years]))
+    elif fit:
+        parts["experience"] = fit[0]
 
     qualifications = []
     wanted = _degree(job.description)
@@ -90,17 +112,18 @@ def score(profile: ResumeProfile, job: Job) -> dict:
     weight = sum(WEIGHTS[p] for p in parts)
     total = round(100 * sum(WEIGHTS[p] * v for p, v in parts.items()) / weight)
     return {"score": total, "parts": {p: round(100 * v) for p, v in parts.items()},
-            "matched": sorted(matched), "missing": sorted(missing)}
+            "matched": [display(s, job) for s in sorted(matched)], "missing": [display(s, job) for s in sorted(missing)]}
 
 
 def card(job: Job, scored: dict | None = None) -> dict:
-    data = job.model_dump(include={"title", "company", "location", "link", "experience"})
+    data = job.model_dump(include={"title", "company", "location", "link", "experience", "mode"})
     return data | scored if scored else data
 
 
 def rank(profile: ResumeProfile, jobs: list[Job], top: int = 5) -> list[dict]:
-    cards = [card(job, score(profile, job)) for job in jobs]
-    # Best score first, then jobs that cannot be scored. A 0% match is only shown when there is nothing else.
-    cards = [c for c in cards if c["score"] != 0] or cards
-    # Sorting is stable, so equal scores keep the portal's order.
+    # Jobs that cannot be scored come last, those that fit the candidate's years first.
+    cards = [card(job, score(profile, job)) for job in sorted(jobs, key=lambda job: _years_short(profile, job))]
+    # Best score first. Poor matches are only shown when there is nothing else.
+    cards = [c for c in cards if c["score"] is None or c["score"] >= POOR] or cards
+    # Sorting is stable, so equal scores keep the order above, and otherwise the portal's.
     return sorted(cards, key=lambda c: c["score"] or 0, reverse=True)[:top]

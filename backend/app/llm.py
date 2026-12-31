@@ -10,15 +10,24 @@ from .limits import Context, check_budget
 
 
 class AIUnavailable(Exception):
-    pass
+    """The message is safe to show to the user."""
+
+    def __init__(self, message: str = "Something went wrong while writing the answer. Please try again."):
+        super().__init__(message)
+
+
+def _failure(error: Exception) -> AIUnavailable:
+    if getattr(error, "code", None) == 429:
+        return AIUnavailable("Many people are using the assistant right now. Please wait a minute and send it again.")
+    return AIUnavailable("The AI service is not responding right now. Please try again in a moment.")
 
 
 @create_once
 def client() -> genai.Client:
     return genai.Client(
         api_key=get_settings().gemini_api_key,
-        # Replies normally take 1 to 3 seconds. A stalled call is retried instead of keeping the user waiting.
-        http_options=types.HttpOptions(timeout=12_000, retry_options=types.HttpRetryOptions(attempts=3)),
+        # Measured: most calls take 1 to 3 seconds, but a few hang for a minute or fail. Retrying works better than waiting.
+        http_options=types.HttpOptions(base_url=get_settings().gemini_base_url or None, timeout=10_000, retry_options=types.HttpRetryOptions(attempts=4, initial_delay=0.5, max_delay=4)),
     )
 
 
@@ -48,7 +57,7 @@ def generate(ctx: Context, stage: str, contents, max_output_tokens: int, **confi
     except Exception as error:
         db.log(ctx, "gemini", stage, model=model, ok=False, error=type(error).__name__,
                code=getattr(error, "code", None), latency_ms=int((time.perf_counter() - start) * 1000))
-        raise AIUnavailable from error
+        raise _failure(error) from error
     usage = response.usage_metadata
     tokens_in = (usage and usage.prompt_token_count) or 0
     # Thinking tokens are billed as output.
@@ -74,7 +83,7 @@ def embed(ctx: Context, stage: str, text: str) -> list[float]:
     except Exception as error:
         db.log(ctx, "gemini", stage, model=s.embed_model, ok=False, error=type(error).__name__,
                code=getattr(error, "code", None), latency_ms=int((time.perf_counter() - start) * 1000))
-        raise AIUnavailable from error
+        raise _failure(error) from error
     db.log(ctx, "gemini", stage, model=s.embed_model, input_tokens=tokens, cost_usd=cost,
            latency_ms=int((time.perf_counter() - start) * 1000), estimated=True)
     return vector

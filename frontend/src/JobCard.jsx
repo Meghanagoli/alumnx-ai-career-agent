@@ -14,7 +14,7 @@ function Score({ value, parts }) {
 }
 
 export default function JobCard({ job }) {
-  const place = [job.company, job.location?.replaceAll(' | ', ' / '), job.experience].filter(Boolean).join(' · ')
+  const place = [job.company, job.location?.replaceAll(' | ', ' / '), job.mode && job.mode.replace(/^./, (c) => c.toUpperCase()), job.experience].filter(Boolean).join(' · ')
   return (
     <li className="rounded-2xl border border-line bg-canvas/60 p-3.5 transition-colors hover:border-brand/30">
       <div className="flex items-start justify-between gap-3">

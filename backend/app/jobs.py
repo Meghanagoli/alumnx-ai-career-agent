@@ -32,6 +32,7 @@ class Job(BaseModel):
     description: str = ""
     skills: list[str] = Field(default_factory=list)
     experience: str = ""
+    mode: str = ""
     min_years: float | None = None
 
 
@@ -42,6 +43,7 @@ FIELDS = {
     "link": ("job_link", "link", "url", "job_url", "joburl", "portal_link", "apply_link", "apply_url", "href"),
     "description": ("description", "job_description", "jobdescription", "summary", "details", "requirements"),
     "skills": ("skills", "required_skills", "requiredskills", "skills_required", "tech_stack", "tags"),
+    "mode": ("mode", "work_mode", "job_type"),
     "experience": ("experience", "experience_required", "min_experience", "years_of_experience", "experience_level", "yoe"),
 }
 
@@ -123,7 +125,7 @@ def normalize(raw: dict) -> Job | None:
         title=title, company=_text(values["company"]), location=_text(values["location"]),
         # Copied exactly as the portal returned it. Anything that is not a web link is dropped.
         link=link if link.startswith(("https://", "http://")) else "",
-        description=description[:4000], experience=_text(experience)[:40], skills=[s for s in map(_text, skills or []) if s],
+        description=description[:4000], experience=_text(experience)[:40], mode=_text(values["mode"])[:20], skills=[s for s in map(_text, skills or []) if s],
         min_years=years if years is not None else min_years(description))
 
 
@@ -190,21 +192,51 @@ def _search(ctx: Context, tool: str, preferred: tuple[str, ...], text: str, item
     return jobs
 
 
-def by_resume(ctx: Context, profile) -> list[Job]:
-    return _search(ctx, "search_jobs_by_resume", ("resume", "text", "content", "profile", "skill", "query"),
-                   profile.search_text(), profile.skills)
+PLACES = {"bangalore": "bengaluru", "gurgaon": "gurugram", "bombay": "mumbai", "madras": "chennai", "calcutta": "kolkata",
+          "new delhi": "delhi", "work from home": "remote", "wfh": "remote", "uae": "united arab emirates"}
 
 
-def by_keyword(ctx: Context, keyword: str) -> tuple[list[Job], str]:
-    """Returns the jobs and the keyword that was used.
-    The portal matches exact phrases, so "Python developer" can find nothing while "Python" finds many."""
-    shorter = re.sub(r"\b(developers?|engineers?|jobs?|roles?|openings?|positions?)\b", " ", keyword, flags=re.I)
-    found: list[Job] = []
-    for word in dict.fromkeys([keyword, " ".join(shorter.split()) or keyword]):
+class Found(BaseModel):
+    jobs: list[Job]
+    keyword: str = ""
+    # False when a place was asked for but only jobs elsewhere were found.
+    in_location: bool = True
+
+
+def in_location(job: Job, place: str) -> bool:
+    place = " ".join(place.lower().split())
+    text = f"{job.location} {job.mode}".lower()
+    for old, new in PLACES.items():
+        text = text.replace(old, new)
+    return PLACES.get(place, place) in text
+
+
+def _filter(found: list[Job], place: str) -> list[Job]:
+    return [job for job in found if in_location(job, place)] if place else found
+
+
+def by_resume(ctx: Context, profile, place: str = "") -> Found:
+    found = _search(ctx, "search_jobs_by_resume", ("resume", "text", "content", "profile", "skill", "query"),
+                    profile.search_text(), profile.skills)
+    local = _filter(found, place)
+    return Found(jobs=local or found, in_location=bool(local) or not place)
+
+
+def by_keyword(ctx: Context, keyword: str, place: str = "") -> Found:
+    """The portal matches exact phrases and cannot filter by place. "Python developer" can find nothing while
+    "Python" finds many, so a search without a result is repeated with the skill only."""
+    if place:
+        keyword = re.sub(rf"\b(in\s+)?{re.escape(place)}\b", " ", keyword, flags=re.I)
+    keyword = " ".join(keyword.split())
+    shorter = " ".join(re.sub(r"\b(developers?|engineers?|jobs?|roles?|openings?|positions?)\b", " ", keyword, flags=re.I).split())
+    elsewhere = None
+    for word in dict.fromkeys(w for w in (keyword, shorter) if w):
         found = _search(ctx, "search_jobs_by_keyword", ("keyword", "query", "search", "term", "text"), word, [word])
-        if found:
-            return found, word
-    return found, keyword
+        if local := _filter(found, place):
+            return Found(jobs=local, keyword=word)
+        if found and not elsewhere:
+            elsewhere = Found(jobs=found, keyword=word, in_location=False)
+    return elsewhere or Found(jobs=[], keyword=keyword)
 
 
 def add_skills(ctx: Context, found: list[Job], profile) -> list[Job]:
@@ -212,7 +244,7 @@ def add_skills(ctx: Context, found: list[Job], profile) -> list[Job]:
     if all(job.skills for job in found):
         return found
     try:
-        known = {job.link: job for job in by_resume(ctx, profile) if job.link}
+        known = {job.link: job for job in by_resume(ctx, profile).jobs if job.link}
     except JobsUnavailable:
         return found
-    return [known[job.link] if not job.skills and job.link in known else job for job in found]
+    return [known[job.link].model_copy(update={"mode": job.mode}) if not job.skills and job.link in known else job for job in found]

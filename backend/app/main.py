@@ -1,10 +1,13 @@
+import json
 import logging
+from collections.abc import Iterator
 from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import agent, analytics, db
@@ -40,7 +43,7 @@ def resume_error(_, error: ResumeError):
 @app.exception_handler(AIUnavailable)
 def ai_unavailable(_, error: AIUnavailable):
     logger.warning("Gemini call failed: %s", type(error.__cause__).__name__)
-    return JSONResponse({"detail": "The assistant is busy right now. Please try again in a moment."}, 503)
+    return JSONResponse({"detail": str(error)}, 503)
 
 
 @app.exception_handler(agent.NotFound)
@@ -48,9 +51,32 @@ def not_found(_, error):
     return JSONResponse({"detail": "Conversation not found."}, 404)
 
 
+def respond(request: Request, steps: agent.Steps):
+    """Sends progress lines while the agent works if the client asks for them, or else only the finished reply."""
+    if "application/x-ndjson" not in request.headers.get("accept", ""):
+        return agent.last(steps)
+    # The first step checks the limits, so those errors still get a normal error response.
+    first = next(steps)
+
+    def lines() -> Iterator[str]:
+        try:
+            yield json.dumps({"status": first}) + "\n"
+            for step in steps:
+                yield json.dumps(jsonable_encoder({"status": step} if isinstance(step, str) else {"result": step})) + "\n"
+        except (LimitReached, ResumeError, AIUnavailable) as error:
+            yield json.dumps({"error": str(error)}) + "\n"
+        except Exception:
+            logger.exception("Request failed")
+            yield json.dumps({"error": "Something went wrong. Please try again."}) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=get_settings().max_message_chars)
     conversation_id: UUID | None = None
+    # True when the user opened an old chat from the list, so it continues even after a long gap.
+    continue_old: bool = False
 
 
 class FeedbackRequest(BaseModel):
@@ -90,21 +116,37 @@ def conversation(conversation_id: UUID, user: User = Depends(current_user)):
     return {"messages": messages, "conversation_usage": agent.usage("conversation_id", str(conversation_id))}
 
 
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: UUID, user: User = Depends(current_user)):
+    """Messages and ratings go with the chat. Token and cost logs stay, so deleting chats does not reset the limits."""
+    deleted = db.row(
+        """with chat as (delete from conversations where id = %s and user_id = %s returning id),
+                logs as (update call_logs set detail = detail || '{"question": "Deleted by the user"}'
+                         where conversation_id in (select id from chat) and detail ? 'question')
+           select id from chat""", conversation_id, user.id)
+    if not deleted:
+        raise agent.NotFound
+    return {"deleted": True}
+
+
 @app.post("/api/chat", dependencies=[Depends(ip_limit)])
-def chat(body: ChatRequest, user: User = Depends(current_user)):
+def chat(request: Request, body: ChatRequest, user: User = Depends(current_user)):
     text = body.message.strip()
     if not text:
         raise HTTPException(422, "Please type a message.")
-    return agent.chat(user, text, body.conversation_id and str(body.conversation_id))
+    return respond(request, agent.chat_steps(user, text, body.conversation_id and str(body.conversation_id), body.continue_old))
 
 
 @app.post("/api/resume", dependencies=[Depends(ip_limit)])
-def upload_resume(file: UploadFile = File(), conversation_id: UUID | None = Form(None), user: User = Depends(current_user)):
+def upload_resume(request: Request, file: UploadFile = File(), conversation_id: UUID | None = Form(None),
+                  continue_old: bool = Form(False), message: str = Form("", max_length=get_settings().max_message_chars),
+                  user: User = Depends(current_user)):
     limit = get_settings().max_resume_bytes
     data = file.file.read(limit + 1)
     if len(data) > limit:
         raise ResumeError(f"Please upload a file smaller than {limit // (1024 * 1024)} MB.")
-    return agent.upload_resume(user, file.filename or "resume", data, conversation_id and str(conversation_id))
+    return respond(request, agent.resume_steps(user, file.filename or "resume", data, conversation_id and str(conversation_id),
+                                               continue_old, message.strip()))
 
 
 @app.post("/api/feedback")

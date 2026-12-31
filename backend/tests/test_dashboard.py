@@ -81,3 +81,19 @@ def test_login_tokens(monkeypatch):
     assert status(good | {"aud": "other"}) == 401
     assert status(good | {"iss": "https://evil.test"}) == 401
     assert TestClient(app).get("/api/me").status_code == 401
+
+
+def test_failed_questions_are_shown_with_their_tokens(gemini, login):
+    client, admin = login(), login("admin")
+    gemini.text("Hello!")
+    conversation_id = ask(client, "hi").json()["conversation_id"]
+    gemini.tool("search_knowledge_base", question="Bootcamp program fees?", category="programs_and_fees")
+    gemini.queue.append(RuntimeError())
+    assert ask(client, "fees?", conversation_id).status_code == 503
+    detail = admin.get(f"/api/analytics/conversations/{conversation_id}").json()
+    failed = detail["failed"][0]
+    assert failed["question"] == "fees?" and "not responding" in failed["reason"]
+    replies = sum(c["input_tokens"] for c in detail["calls"] if c["query_id"] == detail["messages"][0]["query_id"])
+    assert replies + failed["input_tokens"] == detail["usage"]["input_tokens"]
+    overview = admin.get("/api/analytics/overview").json()
+    assert overview["health"]["failed"] == 1 and overview["failed"][0]["question"] == "fees?"

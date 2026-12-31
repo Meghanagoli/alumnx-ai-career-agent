@@ -77,6 +77,8 @@ def read_text(data: bytes) -> str:
         reader = _pdf
     elif data.startswith(b"PK"):
         reader = _docx
+    elif data.startswith(b"\xd0\xcf\x11\xe0"):
+        raise ResumeError("This is an older Word file (.doc). Please open it in Word or Google Docs, save it as .docx or PDF, and upload it again.")
     else:
         raise ResumeError("Please upload your resume as a PDF or DOCX file.")
     try:
@@ -111,8 +113,3 @@ def save_profile(user_id: str, profile: ResumeProfile) -> None:
     db.run("""insert into resume_profiles (user_id, profile) values (%s, %s)
               on conflict (user_id) do update set profile = excluded.profile, updated_at = now()""",
            user_id, db.Jsonb(profile.model_dump()))
-
-
-def load_profile(user_id: str) -> ResumeProfile | None:
-    saved = db.row("select profile from resume_profiles where user_id = %s", user_id)
-    return ResumeProfile.model_validate(saved["profile"]) if saved else None

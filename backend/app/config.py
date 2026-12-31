@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     gemini_api_key: str = ""
+    # Needed for keys from the FDE Talent Hunt. Leave empty for a key from Google AI Studio.
+    gemini_base_url: str = ""
     alumnx_mcp_url: str = ""
     database_url: str = ""
     supabase_url: str = ""
@@ -47,7 +49,10 @@ class Settings(BaseSettings):
     user_messages_per_day: int = 25
     user_tokens_per_day: int = 150_000
     user_resumes_per_day: int = 5
+    # One message can ask several things. After this many tokens (about 6 Knowledge Base questions) the rest is left out.
+    tokens_per_message: int = 15_000
     ip_requests_per_minute: int = 30
+    # Protects the Rs 50 credit. Reviewers can use twice as much, so other users cannot lock them out.
     app_cost_per_day_inr: float = 10.0
     max_message_chars: int = 1000
     max_resume_bytes: int = 5 * 1024 * 1024

@@ -44,6 +44,8 @@ def refresh_sentiment() -> dict:
             break
         except ValidationError:
             continue
+        finally:
+            db.flush(ctx)
         db.run("""insert into ai_sentiment (conversation_id, sentiment, reason, last_message_id) values (%s, %s, %s, %s)
                   on conflict (conversation_id) do update set sentiment = excluded.sentiment, reason = excluded.reason,
                     last_message_id = excluded.last_message_id, created_at = now()""",
@@ -54,6 +56,17 @@ def refresh_sentiment() -> dict:
 
 def _with_inr(items: list[dict]) -> list[dict]:
     return [i | {"cost_inr": i["cost_usd"] * get_settings().inr_per_usd} for i in items]
+
+
+def _failed(where: str, limit: int, *args) -> list[dict]:
+    """Questions that got no reply, newest first, with the tokens they still used."""
+    return _with_inr(db.rows(
+        f"""select f.query_id, f.created_at, f.detail->>'question' as question, f.detail->>'reason' as reason,
+                   coalesce(sum(g.input_tokens), 0)::int as input_tokens, coalesce(sum(g.output_tokens), 0)::int as output_tokens,
+                   coalesce(sum(g.cost_usd), 0)::float as cost_usd
+            from call_logs f left join call_logs g on g.query_id = f.query_id and g.kind = 'gemini'
+            where f.kind = 'request' and f.stage = 'failed' and {where}
+            group by f.id order by f.id desc limit %s""", *args, limit))
 
 
 def overview() -> dict:
@@ -67,10 +80,11 @@ def overview() -> dict:
            from call_logs where kind = 'gemini'""")
     health = db.row(
         """select count(*) filter (where kind = 'blocked')::int as blocked, count(*) filter (where kind = 'cache')::int as cache_hits,
+                  count(*) filter (where kind = 'request' and stage = 'failed')::int as failed,
                   count(*) filter (where not ok and kind in ('gemini', 'mcp'))::int as errors,
                   coalesce(avg(latency_ms) filter (where kind = 'gemini' and ok), 0)::int as avg_gemini_ms from call_logs""")
     return {
-        "totals": _with_inr([totals])[0], "health": health,
+        "totals": _with_inr([totals])[0], "health": health, "failed": _failed("true", 10),
         "categories": db.rows("""select coalesce(category, 'other') as category, count(*)::int as count from messages
                                  where role = 'user' group by 1 order by 2 desc"""),
         "human_feedback": db.rows("select rating as sentiment, count(*)::int as count from human_feedback group by 1"),
@@ -104,7 +118,7 @@ def conversation(conversation_id: str) -> dict | None:
     if not head:
         return None
     return head | {
-        "messages": db.rows("""select m.id, m.query_id, m.role, m.content, m.category, m.created_at, h.rating
+        "messages": db.rows("""select m.id, m.query_id, m.role, m.content, m.category, m.payload, m.created_at, h.rating
                                from messages m left join human_feedback h on h.message_id = m.id
                                where m.conversation_id = %s order by m.id""", conversation_id),
         "ai_sentiment": db.row("select sentiment, reason, created_at from ai_sentiment where conversation_id = %s", conversation_id),
@@ -112,6 +126,7 @@ def conversation(conversation_id: str) -> dict | None:
                                       latency_ms, ok, detail, created_at from call_logs
                                       where conversation_id = %s and kind not in ('request', 'resume') order by id""", conversation_id)),
         "usage": usage("conversation_id", conversation_id),
+        "failed": _failed("f.conversation_id = %s", 100, conversation_id),
     }
 
 
