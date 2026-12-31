@@ -78,9 +78,15 @@ def read_sections(path: str) -> list[Section]:
 
     def open_if_heading(text: str, page: int) -> bool:
         nonlocal upcoming, stack
-        if upcoming >= len(toc) or toc[upcoming][2] != page or _norm(text) != _norm(toc[upcoming][1]):
+        if upcoming >= len(toc) or toc[upcoming][2] != page:
             return False
         level, title, _ = toc[upcoming]
+        if _norm(text) != _norm(title):
+            # A heading can start on the line before. That line stays in the previous section, and this one is the title.
+            before = sections[-1].units[-1] if sections and sections[-1].units else ""
+            if _norm(before + text) != _norm(title):
+                return False
+            title = text
         stack = stack[: level - 1] + [title]
         sections.append(Section(level, list(stack), page))
         upcoming += 1

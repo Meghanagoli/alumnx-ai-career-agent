@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     tokens_per_message: int = 15_000
     ip_requests_per_minute: int = 30
     # Protects the Rs 50 credit. Reviewers can use twice as much, so other users cannot lock them out.
-    app_cost_per_day_inr: float = 10.0
+    app_cost_per_day_inr: float = 20.0
     max_message_chars: int = 1000
     max_resume_bytes: int = 5 * 1024 * 1024
 

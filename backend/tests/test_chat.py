@@ -338,12 +338,17 @@ def test_source_names_are_readable():
     assert knowledge.source_name("2. Founder") == "Founder"
 
 
-def test_talent_hunt_dates_are_corrected():
-    import pytest
-    from scripts.ingest_kb import CORRECTIONS, correct
-    assert correct([f"a {old} b" for old in CORRECTIONS]) == [f"a {new} b" for new in CORRECTIONS.values()]
-    with pytest.raises(SystemExit):
-        correct(["a new version of the PDF"])
+def test_heading_that_runs_over_two_lines(tmp_path):
+    import pymupdf
+    from app.chunking import read_sections
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y, text in ((100, "Prizes"), (130, "A paid internship."), (160, "Eligibility: open to all."), (190, "How to join"), (220, "Join the group.")):
+        page.insert_text((72, y), text, fontname="hebo" if text[0] in "PEH" else "helv", fontsize=12)
+    doc.set_toc([[1, "Prizes", 1], [1, "Eligibility: open to all. How to join", 1]])
+    doc.save(tmp_path / "kb.pdf")
+    sections = [(s.title, s.units) for s in read_sections(str(tmp_path / "kb.pdf"))]
+    assert sections == [("Prizes", ["A paid internship.", "Eligibility: open to all."]), ("How to join", ["Join the group."])]
 
 
 def test_evaluation_checks_reject_refusals_and_wrong_answers():

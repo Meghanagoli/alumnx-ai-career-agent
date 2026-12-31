@@ -13,7 +13,7 @@ from . import db, jobs, knowledge, llm, ranking, resume
 from .auth import User
 from .config import get_settings
 from .limits import Context, LimitReached, start_request
-from .prompts import ANSWER_REQUEST, NOT_FOUND, REASONS_PROMPT, REFUSAL, SHORTER, SHOWN_JOBS_NOTE, SYSTEM_PROMPT, TOOLS, USER_TEXT_NOTE
+from .prompts import ANSWER_REQUEST, NOT_FOUND, PROFILE_NOTE, REASONS_PROMPT, REFUSAL, SHORTER, SHOWN_JOBS_NOTE, SYSTEM_PROMPT, TOOLS, USER_TEXT_NOTE
 from .resume import ResumeProfile
 
 UPLOAD_FIRST = "Please upload your resume as a PDF or DOCX file, and I will find jobs that match it."
@@ -118,7 +118,7 @@ def _message(history: list[dict], text: str, profile: ResumeProfile | None) -> s
     notes = "[Resume profile: not available]"
     if profile:
         facts = f"{profile.headline or 'no headline'}, {profile.total_years:g} years of experience, skills: {', '.join(profile.skills[:25])}"
-        notes = f"[Resume profile: available. {_plain(facts)}]"
+        notes = f"[Resume profile: available. {_plain(facts)}]{PROFILE_NOTE}"
     notes += SHOWN_JOBS_NOTE if any(m["payload"].get("jobs") for m in history) else "\n[No jobs have been shown in this chat yet.]"
     return f"{_plain(text)}\n\n{notes}\n{USER_TEXT_NOTE}"
 

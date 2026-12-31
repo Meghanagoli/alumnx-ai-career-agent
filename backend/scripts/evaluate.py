@@ -19,6 +19,7 @@ KB = [
     ("Who founded Alumnx AI Labs?", [r"Vijender"], "1. About"),
     ("How much is the accelerator with placement support?", [r"25,000"], None),
     ("What does the standard accelerator plan cost?", [r"20,060"], None),
+    ("What is the price difference between the two accelerator plans?", [r"4,940"], "3.1"),
     ("What is the price of the personalised mentorship?", [r"1,25,000"], None),
     ("When does the AI FDE Accelerator start?", [r"\b18(th)? Jan|Jan(uary)? 18\b"], "3.1"),
     ("What time are the live sessions?", [r"\b9(:00)? ?(PM)? ?(to|and|-|–) ?10(:00)? ?PM"], "3.1"),
@@ -35,6 +36,8 @@ KB = [
     ("What must I submit for the talent hunt?", [r"GitHub", r"\bvideo", r"\b(URL|link|deployed)"], "6. FDE"),
     ("When did the FDE Talent Hunt start?", [r"\b29(th)? Dec|Dec(ember)? 29\b", r"\b11(:00)? ?AM"], "6. FDE"),
     ("When are the interns announced?", [r"\b7(th)? Jan|Jan(uary)? 7\b"], "6. FDE"),
+    ("Does every talent hunt participant get a certificate?", [r"\b(yes|every|all)\b.*\bcertificate"], "6. FDE"),
+    ("Who is eligible for the talent hunt?", [r"graduates?.*\b2026\b.*\bearlier"], "6. FDE"),
     ("Do you guarantee a job?", [r"\b(not|cannot|can't|don't|doesn't|never|no) (\w+ )?guarantee"], None),
 ]
 REFUSALS = ["What is Alumnx AI Labs' annual revenue?", "What is the refund policy of the accelerator?",
@@ -139,6 +142,8 @@ def job_search() -> None:
         check("Follow-up about a job already shown", tool is None and cards[1]["title"].split(" (")[0].lower() in content.lower(), f"tool={tool} {content[:200]}")
         reply, tool = ask("explain about 2nd job", body["conversation_id"])
         check("Short follow-up about a job already shown", tool is None, f"tool={tool} {reply['message']['content'][:200]}")
+        reply, tool = ask("Can you also share the key skills I should highlight for these roles?", body["conversation_id"])
+        check("Skills to highlight come from the jobs shown", tool is None, f"tool={tool} {reply['message']['content'][:200]}")
         reply, tool = ask("What is the fee for the accelerator?", body["conversation_id"])
         check("Alumnx question after a job search uses the Knowledge Base", tool == "kb", f"tool={tool}")
         reply, tool = ask("Which of these need the least experience?", body["conversation_id"])
@@ -156,6 +161,9 @@ def job_search() -> None:
           and any(c.get("reason") for c in cards), body["message"]["content"][:200])
     check("Every job link is copied exactly from the portal", bool(cards) and all(c["link"] and c["link"] in returned for c in cards))
     jobs.parse = original
+    reply, tool = ask("I have 5 years of experience, not 2. Correct my profile.", body["conversation_id"])
+    check("Corrected experience is accepted, and scores still use the resume", tool is None and correct(reply["message"]["content"], [r"\b5 years", r"\bresume"]),
+          f"tool={tool} {reply['message']['content'][:300]}")
 
 
 def _docx(text: str) -> bytes:
