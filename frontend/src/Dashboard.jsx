@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { CircleHelp, IndianRupee, Layers, MessagesSquare, RefreshCw } from 'lucide-react'
+import { Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, count, label, number, RATINGS, rupees } from './api'
 import Text from './Text'
 
@@ -7,6 +8,7 @@ const BAR = '#1c7a6c'
 const MOOD = { happy: '#0aac23', neutral: '#8a8a8a', not_happy: '#dc3c3d' }
 const SOURCE = { human: 'Human Provided', ai: 'AI Evaluated' }
 const PAGE = 20
+const PERIODS = [[7, '7 days'], [30, '30 days'], [90, '90 days'], [null, 'All time']]
 const tick = { fontSize: 12, fill: '#586864' }
 const date = (value) => new Date(value).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
@@ -79,27 +81,57 @@ function Mood({ value, source }) {
   return <span><Icon size={15} color={MOOD[value]} className="mr-1 inline align-[-2px]" aria-hidden="true" />{name}{source && <span className="text-muted"> ({SOURCE[source]})</span>}</span>
 }
 
-function Distribution({ data }) {
+// A donut with its exact numbers beside it, so nothing depends on colour alone.
+function Mix({ data, unit, empty }) {
   const counts = Object.fromEntries(data.map((d) => [d.sentiment, d.count]))
   const total = data.reduce((sum, d) => sum + d.count, 0)
-  if (!total) return <p className="text-sm text-muted">Nothing here yet.</p>
+  if (!total) return <p className="text-sm text-muted">{empty}</p>
+  const parts = Object.entries(RATINGS).map(([key, { label: name, Icon }]) => ({ key, name, Icon, value: counts[key] ?? 0, share: Math.round((100 * (counts[key] ?? 0)) / total) }))
+  const slices = parts.filter((p) => p.value)
   return (
-    <ul className="space-y-3">
-      {Object.entries(RATINGS).map(([key, { label: name, Icon }]) => {
-        const amount = counts[key] ?? 0
-        const share = Math.round((100 * amount) / total)
-        return (
-          <li key={key} title={`${name}: ${amount} of ${total} (${share}%)`}>
-            <div className="flex justify-between text-sm"><span className="flex items-center gap-1.5"><Icon size={17} color={MOOD[key]} aria-hidden="true" />{name}</span><span className="tabular-nums">{number(amount)} <span className="text-muted">({share}%)</span></span></div>
-            <div className="mt-1 h-2.5 bg-canvas"><div className="h-full rounded-r" style={{ width: `${share}%`, background: MOOD[key] }} /></div>
-          </li>
-        )
-      })}
+    <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-4">
+      <div className="relative size-36 shrink-0" role="img" aria-label={parts.map((p) => `${p.name}: ${p.value}`).join(', ')}>
+        <ResponsiveContainer width="100%" height="100%">
+          <PieChart>
+            <Pie data={slices} dataKey="value" nameKey="name" innerRadius="68%" outerRadius="100%" startAngle={90} endAngle={-270}
+              stroke="#fff" strokeWidth={slices.length > 1 ? 2 : 0} isAnimationActive={false}>
+              {slices.map((p) => <Cell key={p.key} fill={MOOD[p.key]} />)}
+            </Pie>
+            <Tooltip formatter={(v, name) => [number(v), name]} wrapperStyle={{ zIndex: 1 }} />
+          </PieChart>
+        </ResponsiveContainer>
+        <div className="pointer-events-none absolute inset-0 grid place-content-center text-center">
+          <span className="font-display text-3xl font-semibold leading-none">{number(total)}</span>
+          <span className="mt-1 text-xs text-muted">{total === 1 ? unit : `${unit}s`}</span>
+        </div>
+      </div>
+      <ul className="min-w-36 flex-1 space-y-2.5 text-sm">
+        {parts.map(({ key, name, Icon, value, share }) => (
+          <li key={key} className="flex items-center gap-2"><Icon size={18} color={MOOD[key]} aria-hidden="true" />{name}
+            <span className="ml-auto tabular-nums">{number(value)} <span className="text-muted">({share}%)</span></span></li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function Sources({ data }) {
+  const total = data.human + data.ai + data.none
+  if (!total) return <p className="text-sm text-muted">No chats in this period.</p>
+  return (
+    <ul className="space-y-4">
+      {[[SOURCE.human, data.human], [SOURCE.ai, data.ai], ['Not evaluated yet', data.none]].map(([name, amount]) => (
+        <li key={name}>
+          <div className="flex justify-between text-sm"><span>{name}</span><span className="tabular-nums">{number(amount)} <span className="text-muted">({Math.round((100 * amount) / total)}%)</span></span></div>
+          <div className="mt-1.5 h-2.5 overflow-hidden rounded-r bg-canvas"><div className="h-full rounded-r" style={{ width: `${(100 * amount) / total}%`, background: BAR }} /></div>
+        </li>
+      ))}
     </ul>
   )
 }
 
 function Daily({ data, field, format }) {
+  if (!data.length) return <p className="text-sm text-muted">No Gemini use in this period.</p>
   return (
     <ResponsiveContainer width="100%" height={200}>
       <BarChart data={data} margin={{ left: 0, right: 8, top: 8 }}>
@@ -169,12 +201,18 @@ export default function Dashboard() {
   const [selected, setSelected] = useState(null)
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
+  const [days, setDays] = useState(30)
+  const latest = useRef(0)
 
   const load = useCallback(async () => {
-    const [overview, conversations] = await Promise.all([api('/analytics/overview'), api(`/analytics/conversations?limit=${PAGE}`)])
+    const turn = ++latest.current
+    const period = days ? `days=${days}` : ''
+    const [overview, conversations] = await Promise.all([api(`/analytics/overview?${period}`), api(`/analytics/conversations?limit=${PAGE}&${period}`)])
+    // If the period was changed again meanwhile, this older result is dropped.
+    if (turn !== latest.current) return
     setData(overview); setList(conversations); setMore(conversations.length === PAGE)
-  }, [])
-  useEffect(() => { load().catch((e) => setStatus(e.message)) }, [load])
+  }, [days])
+  useEffect(() => { run(load) }, [load])
 
   async function run(action) {
     setBusy(true); setStatus('')
@@ -186,15 +224,15 @@ export default function Dashboard() {
     setStatus(`${count(result.evaluated, 'chat')} evaluated by AI.` + (result.remaining > 0 ? ` ${result.remaining} left. Refresh again to continue.` : ''))
   })
   const loadMore = () => run(async () => {
-    const next = await api(`/analytics/conversations?limit=${PAGE}&offset=${list.length}`)
+    const next = await api(`/analytics/conversations?limit=${PAGE}&offset=${list.length}${days ? `&days=${days}` : ''}`)
     setList([...list, ...next]); setMore(next.length === PAGE)
   })
 
   const totals = data && [
-    ['Chats', number(data.totals.conversations), count(data.totals.users, 'user')],
-    ['Questions', number(data.totals.questions), `${number(data.totals.unanswered)} not in the Knowledge Base`],
-    ['Tokens', number(data.totals.input_tokens + data.totals.output_tokens), `${number(data.totals.input_tokens)} in, ${number(data.totals.output_tokens)} out`],
-    ['Gemini cost', rupees(data.totals.cost_inr), `$${data.totals.cost_usd.toFixed(4)}`],
+    [MessagesSquare, 'Chats', number(data.totals.conversations), count(data.totals.users, 'user')],
+    [CircleHelp, 'Questions', number(data.totals.questions), `${number(data.totals.unanswered)} not in the Knowledge Base`],
+    [Layers, 'Tokens', number(data.totals.input_tokens + data.totals.output_tokens), `${number(data.totals.input_tokens)} in, ${number(data.totals.output_tokens)} out`],
+    [IndianRupee, 'Gemini cost', rupees(data.totals.cost_inr), `$${data.totals.cost_usd.toFixed(4)}`],
   ]
 
   return (
@@ -205,25 +243,38 @@ export default function Dashboard() {
             <div className="flex flex-wrap items-center gap-3">
               <h1 className="mr-auto text-2xl font-semibold tracking-tight">Dashboard</h1>
               <p role="status" className="text-sm text-muted">{busy ? 'Working…' : status}</p>
-              <button onClick={refresh} disabled={busy} className="rounded-full bg-brand px-5 py-2 text-sm font-medium text-white hover:bg-brand-dark disabled:opacity-60">Refresh</button>
+              <div role="group" aria-label="Period" className="flex rounded-full border border-line bg-white p-1 text-sm">
+                {PERIODS.map(([value, name]) => (
+                  <button key={name} onClick={() => setDays(value)} aria-pressed={days === value}
+                    className={`rounded-full px-3 py-1 ${days === value ? 'bg-mint font-medium text-brand-dark' : 'text-muted hover:text-ink'}`}>{name}</button>
+                ))}
+              </div>
+              <button onClick={refresh} disabled={busy} title="Loads the latest data, and lets AI judge new chats that have no rating"
+                className="flex items-center gap-2 rounded-full bg-brand px-5 py-2 text-sm font-medium text-white hover:bg-brand-dark disabled:opacity-60"><RefreshCw size={15} aria-hidden="true" />Refresh</button>
             </div>
             {!data && !status && <Loading />}
             {data && (
               <>
                 <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  {totals.map(([name, value, note]) => (
+                  {totals.map(([Icon, name, value, note]) => (
                     <div key={name} className="rounded-3xl border border-line bg-white p-5">
-                      <dt className="text-sm text-muted">{name}</dt>
-                      <dd className="mt-1 font-display text-3xl font-semibold tracking-tight">{value}</dd>
+                      <dt className="flex items-center gap-2 text-sm text-muted"><span className="grid size-8 place-items-center rounded-xl bg-mint text-brand"><Icon size={17} aria-hidden="true" /></span>{name}</dt>
+                      <dd className="mt-3 font-display text-3xl font-semibold tracking-tight">{value}</dd>
                       <dd className="mt-0.5 text-xs text-muted">{note}</dd>
                     </div>
                   ))}
                 </dl>
+                <div className="grid gap-5 lg:grid-cols-3">
+                  <Card title="Satisfaction: Human Provided" note="Replies that users rated themselves"><Mix data={data.human_feedback} unit="rating" empty="No ratings in this period." /></Card>
+                  <Card title="Sentiment: AI Evaluated" note="Unrated chats, judged on refresh"><Mix data={data.ai_sentiment} unit="chat" empty="Nothing here yet. Press Refresh to judge chats that have no rating." /></Card>
+                  <Card title="Feedback source" note="Where each chat's result comes from"><Sources data={data.sources} /></Card>
+                </div>
                 <div className="grid gap-5 lg:grid-cols-2">
-                  <Card title="Satisfaction: Human Provided" note="Replies that users rated themselves"><Distribution data={data.human_feedback} /></Card>
-                  <Card title="Sentiment: AI Evaluated" note="Chats without a rating, judged by Gemini on refresh"><Distribution data={data.ai_sentiment} /></Card>
-                  <Card title="Question categories" note="Number of questions" className="lg:col-span-2">
-                    <ResponsiveContainer width="100%" height={Math.max(80, data.categories.length * 36)}>
+                  <Card title="Tokens per day" note="Input and output together"><Daily data={data.daily} field="tokens" format={number} /></Card>
+                  <Card title="Cost per day" note="Estimated Gemini cost"><Daily data={data.daily} field="cost_inr" format={rupees} /></Card>
+                  <Card title="Question categories" note="Number of questions">
+                    {!data.categories.length && <p className="text-sm text-muted">No questions in this period.</p>}
+                    <ResponsiveContainer width="100%" height={data.categories.length * 38}>
                       <BarChart layout="vertical" data={data.categories.map((c) => ({ ...c, name: label(c.category) }))} margin={{ right: 40 }}>
                         <XAxis type="number" hide /><YAxis type="category" dataKey="name" width={140} tick={tick} tickLine={false} axisLine={false} />
                         <Tooltip cursor={{ fill: '#f4f7f6' }} formatter={(v) => [number(v), 'Questions']} />
@@ -231,17 +282,15 @@ export default function Dashboard() {
                       </BarChart>
                     </ResponsiveContainer>
                   </Card>
-                  <Card title="Tokens per day" note="Last 14 days"><Daily data={data.daily} field="tokens" format={number} /></Card>
-                  <Card title="Cost per day" note="Last 14 days"><Daily data={data.daily} field="cost_inr" format={rupees} /></Card>
+                  <Card title="Tokens and cost by step" note="Embedding tokens are estimated, because Gemini does not report them.">
+                    <Table head={['Step', 'Calls', 'Input', 'Output', 'Cost']} rows={data.stages.map((s) => [label(s.stage), number(s.calls), number(s.input_tokens), number(s.output_tokens), rupees(s.cost_inr)])} />
+                    <p className="mt-4 text-sm text-muted">
+                      Average Gemini response {number(data.health.avg_gemini_ms)} ms · {count(data.health.cache_hits, 'answer')} from cache · {number(data.health.blocked)} blocked by limits · {count(data.health.errors, 'failed call')}
+                    </p>
+                  </Card>
                 </div>
-                <Card title="Tokens and cost by step" note="Embedding tokens are estimated, because Gemini does not report them.">
-                  <Table head={['Step', 'Calls', 'Input', 'Output', 'Cost']} rows={data.stages.map((s) => [label(s.stage), number(s.calls), number(s.input_tokens), number(s.output_tokens), rupees(s.cost_inr)])} />
-                  <p className="mt-4 text-sm text-muted">
-                    Average Gemini response {number(data.health.avg_gemini_ms)} ms · {count(data.health.cache_hits, 'answer')} from cache · {number(data.health.blocked)} blocked by limits · {count(data.health.errors, 'failed call')}
-                  </p>
-                </Card>
                 {data.failed.length > 0 && (
-                  <Card title="Questions without a reply" note={`${count(data.health.failed, 'question')} failed in total. The latest are shown.`}>
+                  <Card title="Questions without a reply" note={`${count(data.health.failed, 'question')} failed in this period. The latest are shown.`}>
                     <ul className="space-y-3">{data.failed.map((f) => <Failed key={f.query_id} item={f} />)}</ul>
                   </Card>
                 )}

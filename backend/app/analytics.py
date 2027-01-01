@@ -1,5 +1,6 @@
 """Dashboard data, and AI sentiment for conversations without a human rating."""
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from google.genai import types
@@ -54,6 +55,10 @@ def refresh_sentiment() -> dict:
     return {"evaluated": done, "remaining": (pending[0]["total"] if pending else 0) - done}
 
 
+def _since(days: int | None) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(days=days) if days else datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+
 def _with_inr(items: list[dict]) -> list[dict]:
     return [i | {"cost_inr": i["cost_usd"] * get_settings().inr_per_usd} for i in items]
 
@@ -69,38 +74,50 @@ def _failed(where: str, limit: int, *args) -> list[dict]:
             group by f.id order by f.id desc limit %s""", *args, limit))
 
 
-def overview() -> dict:
+def overview(days: int | None = None) -> dict:
+    """Everything that happened in the last `days` days, or since the start. A chat counts if it was active in that time."""
+    since = _since(days)
     totals = db.row(
-        """select (select count(*) from conversations)::int as conversations,
-                  (select count(distinct user_id) from conversations)::int as users,
-                  (select count(*) from messages where role = 'user')::int as questions,
-                  (select count(*) from messages where role = 'assistant' and payload->>'answered' = 'false')::int as unanswered,
+        """select (select count(*) from conversations where updated_at > %s)::int as conversations,
+                  (select count(distinct user_id) from conversations where updated_at > %s)::int as users,
+                  (select count(*) from messages where role = 'user' and created_at > %s)::int as questions,
+                  (select count(*) from messages where role = 'assistant' and payload->>'answered' = 'false' and created_at > %s)::int as unanswered,
                   coalesce(sum(input_tokens), 0)::int as input_tokens, coalesce(sum(output_tokens), 0)::int as output_tokens,
                   coalesce(sum(cost_usd), 0)::float as cost_usd
-           from call_logs where kind = 'gemini'""")
+           from call_logs where kind = 'gemini' and created_at > %s""", *[since] * 5)
     health = db.row(
         """select count(*) filter (where kind = 'blocked')::int as blocked, count(*) filter (where kind = 'cache')::int as cache_hits,
                   count(*) filter (where kind = 'request' and stage = 'failed')::int as failed,
                   count(*) filter (where not ok and kind in ('gemini', 'mcp'))::int as errors,
-                  coalesce(avg(latency_ms) filter (where kind = 'gemini' and ok), 0)::int as avg_gemini_ms from call_logs""")
+                  coalesce(avg(latency_ms) filter (where kind = 'gemini' and ok), 0)::int as avg_gemini_ms from call_logs where created_at > %s""", since)
     return {
-        "totals": _with_inr([totals])[0], "health": health, "failed": _failed("true", 10),
+        "totals": _with_inr([totals])[0], "health": health, "failed": _failed("f.created_at > %s", 10, since),
         "categories": db.rows("""select coalesce(category, 'other') as category, count(*)::int as count from messages
-                                 where role = 'user' group by 1 order by 2 desc"""),
-        "human_feedback": db.rows("select rating as sentiment, count(*)::int as count from human_feedback group by 1"),
+                                 where role = 'user' and created_at > %s group by 1 order by 2 desc""", since),
+        "human_feedback": db.rows("select rating as sentiment, count(*)::int as count from human_feedback where created_at > %s group by 1", since),
         # A later human rating takes over, so that conversation is no longer counted here.
-        "ai_sentiment": db.rows("""select sentiment, count(*)::int as count from ai_sentiment s where not exists
-                                   (select 1 from human_feedback h where h.conversation_id = s.conversation_id) group by 1"""),
+        "ai_sentiment": db.rows("""select sentiment, count(*)::int as count from ai_sentiment s join conversations c on c.id = s.conversation_id
+                                   where c.updated_at > %s and not exists
+                                   (select 1 from human_feedback h where h.conversation_id = s.conversation_id) group by 1""", since),
+        "sources": db.row("""select count(*) filter (where rated)::int as human, count(*) filter (where not rated and judged)::int as ai,
+                                    count(*) filter (where not rated and not judged)::int as none
+                             from (select exists (select 1 from human_feedback h where h.conversation_id = c.id) as rated,
+                                          exists (select 1 from ai_sentiment s where s.conversation_id = c.id) as judged
+                                   from conversations c where c.updated_at > %s) chats""", since),
         "stages": _with_inr(db.rows("""select stage, count(*)::int as calls, sum(input_tokens)::int as input_tokens,
                                        sum(output_tokens)::int as output_tokens, sum(cost_usd)::float as cost_usd
-                                       from call_logs where kind = 'gemini' group by 1 order by 5 desc""")),
-        "daily": _with_inr(db.rows("""select to_char(created_at at time zone interval '5 hours 30 minutes', 'YYYY-MM-DD') as day,
-                                      sum(input_tokens + output_tokens)::int as tokens, sum(cost_usd)::float as cost_usd
-                                      from call_logs where kind = 'gemini' and created_at > now() - interval '14 days' group by 1 order by 1""")),
+                                       from call_logs where kind = 'gemini' and created_at > %s group by 1 order by 5 desc""", since)),
+        # Days in Indian time, from the first day with any use. Days without use are shown as zero.
+        "daily": _with_inr(db.rows(
+            """with used as (select (created_at at time zone interval '5 hours 30 minutes')::date as day, input_tokens + output_tokens as tokens, cost_usd
+                             from call_logs where kind = 'gemini' and created_at > %s)
+               select to_char(d, 'YYYY-MM-DD') as day, coalesce(sum(tokens), 0)::int as tokens, coalesce(sum(cost_usd), 0)::float as cost_usd
+               from generate_series((select min(day) from used), (now() at time zone interval '5 hours 30 minutes')::date, interval '1 day') d
+               left join used on used.day = d::date group by d order by d""", since)),
     }
 
 
-def conversations(limit: int, offset: int) -> list[dict]:
+def conversations(limit: int, offset: int, days: int | None = None) -> list[dict]:
     return _with_inr(db.rows(
         """select c.id, c.title, c.updated_at,
                   (select count(*) from messages m where m.conversation_id = c.id and role = 'user')::int as questions,
@@ -110,7 +127,7 @@ def conversations(limit: int, offset: int) -> list[dict]:
                   case when h.rating is not null then 'human' when s.sentiment is not null then 'ai' end as source
            from conversations c left join ai_sentiment s on s.conversation_id = c.id
            left join lateral (select rating from human_feedback f where f.conversation_id = c.id order by created_at desc limit 1) h on true
-           order by c.updated_at desc limit %s offset %s""", limit, offset))
+           where c.updated_at > %s order by c.updated_at desc limit %s offset %s""", _since(days), limit, offset))
 
 
 def conversation(conversation_id: str) -> dict | None:

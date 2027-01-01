@@ -97,3 +97,29 @@ def test_failed_questions_are_shown_with_their_tokens(gemini, login):
     assert replies + failed["input_tokens"] == detail["usage"]["input_tokens"]
     overview = admin.get("/api/analytics/overview").json()
     assert overview["health"]["failed"] == 1 and overview["failed"][0]["question"] == "fees?"
+
+
+def test_dashboard_can_be_limited_to_recent_days(gemini, login):
+    client, admin = login(), login("admin")
+    gemini.text("Hello!")
+    old = ask(client, "hi").json()
+    client.post("/api/feedback", json={"message_id": old["message"]["id"], "rating": "happy"})
+    for table, column in (("conversations", "updated_at"), ("messages", "created_at"), ("human_feedback", "created_at"), ("call_logs", "created_at")):
+        db.run(f"update {table} set {column} = {column} - interval '10 days'")
+    gemini.text("Hello again!")
+    new = ask(client, "hello").json()
+
+    week, everything = (admin.get(f"/api/analytics/overview{q}").json() for q in ("?days=7", ""))
+    assert (week["totals"]["conversations"], week["totals"]["questions"], week["human_feedback"]) == (1, 1, [])
+    assert (everything["totals"]["conversations"], everything["totals"]["questions"]) == (2, 2)
+    assert everything["totals"]["input_tokens"] == 2 * week["totals"]["input_tokens"] > 0
+    assert week["sources"] == {"human": 0, "ai": 0, "none": 1} and everything["sources"] == {"human": 1, "ai": 0, "none": 1}
+    # Quiet days are included as zero.
+    assert len(week["daily"]) == 1 and len(everything["daily"]) == 11 and everything["daily"][5]["tokens"] == 0
+    assert [c["id"] for c in admin.get("/api/analytics/conversations?days=7").json()] == [new["conversation_id"]]
+    assert admin.get("/api/analytics/overview?days=0").status_code == 422
+
+
+def test_empty_dashboard(login):
+    data = login("admin").get("/api/analytics/overview?days=7").json()
+    assert data["daily"] == [] and data["totals"]["conversations"] == 0

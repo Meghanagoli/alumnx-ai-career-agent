@@ -163,8 +163,8 @@ def feedback(body: FeedbackRequest, user: User = Depends(current_user)):
 
 
 @app.get("/api/analytics/overview", dependencies=[Depends(admin_user)])
-def analytics_overview():
-    return analytics.overview()
+def analytics_overview(days: int | None = Query(None, ge=1, le=365)):
+    return analytics.overview(days)
 
 
 @app.post("/api/analytics/refresh", dependencies=[Depends(admin_user)])
@@ -173,8 +173,8 @@ def analytics_refresh():
 
 
 @app.get("/api/analytics/conversations", dependencies=[Depends(admin_user)])
-def analytics_conversations(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
-    return analytics.conversations(limit, offset)
+def analytics_conversations(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), days: int | None = Query(None, ge=1, le=365)):
+    return analytics.conversations(limit, offset, days)
 
 
 @app.get("/api/analytics/conversations/{conversation_id}", dependencies=[Depends(admin_user)])
