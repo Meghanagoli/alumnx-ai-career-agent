@@ -11,8 +11,7 @@ from app.config import get_settings
 from app.limits import Context
 from app.prompts import NOT_FOUND
 
-EMAIL = "evaluation@localhost"
-USER = User(id=str(uuid.uuid4()), email=EMAIL)
+USER = User(id=str(uuid.uuid4()))
 
 # question, patterns the answer must all match (any case), part of the section that should be retrieved
 KB = [
@@ -149,7 +148,7 @@ def job_search() -> None:
         reply, tool = ask("Which of these need the least experience?", body["conversation_id"])
         check("Question about all jobs shown", tool is None, f"tool={tool} {reply['message']['content'][:200]}")
 
-    ctx = Context(query_id=str(uuid.uuid4()), user_id=USER.id, limit_factor=10)
+    ctx = Context(query_id=str(uuid.uuid4()), user_id=USER.id)
     profile = resume.extract_profile(ctx, resume.read_text(_docx(RESUME)))
     skills = {s.lower() for s in profile.skills}
     check("Resume profile is extracted", {"python", "fastapi", "docker"} <= skills and profile.total_years == 2, str(profile)[:300])
@@ -178,7 +177,7 @@ def _docx(text: str) -> bytes:
 
 def retrieval() -> None:
     """Compares vector search alone with vector + full-text search. Used to choose the settings, not pass or fail."""
-    ctx = Context(query_id=str(uuid.uuid4()), user_id=USER.id, limit_factor=10)
+    ctx = Context(query_id=str(uuid.uuid4()), user_id=USER.id)
     s = get_settings()
     chosen, s.min_similarity = s.min_similarity, 0
     print("\nRetrieval: right section in the top 5")
@@ -199,7 +198,7 @@ def retrieval() -> None:
 
 def main() -> None:
     s = get_settings()
-    s.high_limit_emails += f",{EMAIL}"
+    s.user_messages_per_minute, s.app_cost_per_day_inr = 1000, 40
     # Every case must reach Gemini.
     knowledge.cached_answer = lambda ctx, question: None
     knowledge.save_answer = lambda question, answer, sources: None

@@ -1,20 +1,30 @@
-import time
-
-import jwt
-import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
-from app import auth, db
+from app import db
 from app.main import app
 from tests.test_chat import ask
 
 
-def test_only_admins_see_the_dashboard(login):
-    paths = ["overview", "conversations", "conversations/00000000-0000-0000-0000-000000000000"]
-    assert [login().get(f"/api/analytics/{p}").status_code for p in paths] == [403] * 3
-    assert login().post("/api/analytics/refresh").status_code == 403
-    assert [login("admin").get(f"/api/analytics/{p}").status_code for p in paths] == [200, 200, 404]
+def test_anyone_can_read_all_chats_in_the_dashboard_only(gemini, login):
+    gemini.text("Hello!")
+    conversation_id = ask(login("one"), "My question").json()["conversation_id"]
+    visitor = TestClient(app)
+    assert visitor.get("/api/analytics/overview").json()["totals"]["questions"] == 1
+    assert visitor.get("/api/analytics/conversations").json()[0]["title"] == "My question"
+    chat = visitor.get(f"/api/analytics/conversations/{conversation_id}")
+    assert [m["content"] for m in chat.json()["messages"]] == ["My question", "Hello!"]
+    # A visitor's ID works like a key to their chats, so the dashboard must never show it.
+    assert str(db.row("select user_id from conversations")["user_id"]) not in chat.text + visitor.get("/api/analytics/conversations").text
+    assert login("two").get("/api/conversations").json() == []
+    assert login("two").get(f"/api/conversations/{conversation_id}").status_code == 404
+    assert visitor.get("/api/analytics/conversations/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+def test_requests_without_a_valid_visitor_id_are_refused(gemini):
+    for headers in ({}, {"X-Visitor-Id": "abc"}):
+        client = TestClient(app, headers=headers)
+        assert client.get("/api/conversations").status_code == ask(client, "hi").status_code == 400
+    assert not gemini.calls
 
 
 def test_feedback_is_saved_without_gemini_and_can_change(gemini, login):
@@ -59,28 +69,6 @@ def test_sentiment_skips_rated_and_unchanged_conversations(gemini, login):
     assert len(detail["messages"]) == 4 and detail["usage"]["input_tokens"] == 4000
     # Dashboard work must not use up the user's own allowance.
     assert db.row("select count(*)::int as n from call_logs where stage = 'sentiment' and user_id is not null")["n"] == 0
-
-
-def test_login_tokens(monkeypatch):
-    key, other = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
-
-    class Keys:
-        def get_signing_key_from_jwt(self, _):
-            return jwt.PyJWK.from_json(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()), "ES256")
-
-    monkeypatch.setattr(auth, "_keys", lambda: Keys())
-    good = {"sub": "7b2f1c1e-0000-4000-8000-000000000001", "email": "a@test.dev", "aud": "authenticated",
-            "iss": "https://test.supabase.co/auth/v1", "exp": time.time() + 60}
-
-    def status(claims, signer=key):
-        return TestClient(app).get("/api/me", headers={"Authorization": f"Bearer {jwt.encode(claims, signer, 'ES256')}"}).status_code
-
-    assert status(good) == 200
-    assert status(good, other) == 401
-    assert status(good | {"exp": time.time() - 60}) == 401
-    assert status(good | {"aud": "other"}) == 401
-    assert status(good | {"iss": "https://evil.test"}) == 401
-    assert TestClient(app).get("/api/me").status_code == 401
 
 
 def test_failed_questions_are_shown_with_their_tokens(gemini, login):

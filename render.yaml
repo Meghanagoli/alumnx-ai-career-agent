@@ -16,7 +16,4 @@ services:
       - { key: GEMINI_BASE_URL, value: https://fde-talent-hunt-geminikeys.onrender.com }
       - { key: ALUMNX_MCP_URL, sync: false }
       - { key: DATABASE_URL, sync: false }
-      - { key: SUPABASE_URL, sync: false }
-      - { key: ADMIN_EMAILS, sync: false }
-      - { key: HIGH_LIMIT_EMAILS, sync: false }
       - { key: FRONTEND_ORIGINS, sync: false }

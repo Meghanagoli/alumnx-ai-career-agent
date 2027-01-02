@@ -50,7 +50,7 @@ def generate(ctx: Context, stage: str, contents, max_output_tokens: int, **confi
         max_output_tokens=max_output_tokens, temperature=0.2,
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), **config)
     estimate = _size(contents, cfg)
-    check_budget(ctx, estimate + max_output_tokens, _cost(estimate, max_output_tokens))
+    check_budget(ctx, _cost(estimate, max_output_tokens))
     start = time.perf_counter()
     try:
         response = client().models.generate_content(model=model, contents=contents, config=cfg)
@@ -73,7 +73,7 @@ def embed(ctx: Context, stage: str, text: str) -> list[float]:
     # The embedding response does not report tokens, so this count is an estimate.
     tokens = _size(text)
     cost = tokens * s.embed_input_price / 1_000_000
-    check_budget(ctx, tokens, cost)
+    check_budget(ctx, cost)
     start = time.perf_counter()
     try:
         result = client().models.embed_content(

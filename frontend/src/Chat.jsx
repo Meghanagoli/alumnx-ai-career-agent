@@ -65,6 +65,7 @@ function Welcome({ hasResume, onAsk, onUpload }) {
       <Logo className="size-14" />
       <h2 className="mt-5 text-3xl font-semibold tracking-tight">How can I help?</h2>
       <p className="mt-2 leading-relaxed text-muted">Ask about Alumnx AI Labs, or share your resume and I will find jobs that fit you.</p>
+      <p className="mt-1.5 text-sm text-muted">All chats can be read in the dashboard, so please leave out private details.</p>
       <div className="mt-7 grid gap-2.5 sm:grid-cols-2">
         {SUGGESTIONS.map(([text, Icon]) => (
           <button key={text} onClick={() => onAsk(text)} className={option}><span className={badge}><Icon size={18} aria-hidden="true" /></span>{text}</button>

@@ -23,9 +23,6 @@ class Settings(BaseSettings):
     gemini_base_url: str = ""
     alumnx_mcp_url: str = ""
     database_url: str = ""
-    supabase_url: str = ""
-    admin_emails: str = ""
-    high_limit_emails: str = ""
     frontend_origins: str = "http://localhost:5173"
 
     chat_model: str = "gemini-3.1-flash-lite"
@@ -46,26 +43,13 @@ class Settings(BaseSettings):
     session_gap_hours: float = 6
 
     user_messages_per_minute: int = 10
-    user_messages_per_day: int = 25
-    user_tokens_per_day: int = 150_000
-    user_resumes_per_day: int = 5
     # One message can ask several things. After this many tokens (about 6 Knowledge Base questions) the rest is left out.
     tokens_per_message: int = 15_000
     ip_requests_per_minute: int = 30
-    # Protects the Rs 50 credit. Reviewers can use twice as much, so other users cannot lock them out.
+    # For everyone together. Protects the Rs 50 monthly credit.
     app_cost_per_day_inr: float = 20.0
     max_message_chars: int = 1000
     max_resume_bytes: int = 5 * 1024 * 1024
-
-    @staticmethod
-    def _emails(value: str) -> set[str]:
-        return {e.strip().lower() for e in value.split(",") if e.strip()}
-
-    def is_admin(self, email: str) -> bool:
-        return email.lower() in self._emails(self.admin_emails)
-
-    def limit_factor(self, email: str) -> int:
-        return 10 if email.lower() in self._emails(self.high_limit_emails) else 1
 
 
 @lru_cache

@@ -1,12 +1,21 @@
 import { Frown, Meh, Smile } from 'lucide-react'
-import { supabase } from './supabase'
 
 const BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')
 
+// There is no login. This random ID stays in the browser and keeps its chats apart from others.
+let visitor
+function visitorId() {
+  try { visitor ??= localStorage.getItem('visitor_id') } catch { /* Storage is blocked, so the ID lasts until the page is closed. */ }
+  if (!visitor) {
+    visitor = crypto.randomUUID()
+    try { localStorage.setItem('visitor_id', visitor) } catch { /* as above */ }
+  }
+  return visitor
+}
+
 // onStatus: receives short progress texts while the agent works.
 export async function api(path, { method = 'GET', json, form, onStatus } = {}) {
-  const { data } = await supabase.auth.getSession()
-  const headers = { Authorization: `Bearer ${data.session?.access_token}` }
+  const headers = { 'X-Visitor-Id': visitorId() }
   if (json) headers['Content-Type'] = 'application/json'
   if (onStatus) headers.Accept = 'application/x-ndjson'
   let response
@@ -17,10 +26,7 @@ export async function api(path, { method = 'GET', json, form, onStatus } = {}) {
   }
   if (response.ok && onStatus) return readSteps(response, onStatus)
   const body = await response.json().catch(() => null)
-  if (!response.ok) {
-    if (response.status === 401) await supabase.auth.signOut()
-    throw new Error(typeof body?.detail === 'string' ? body.detail : 'Something went wrong. Please try again.')
-  }
+  if (!response.ok) throw new Error(typeof body?.detail === 'string' ? body.detail : 'Something went wrong. Please try again.')
   return body
 }
 

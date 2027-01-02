@@ -79,8 +79,7 @@ def open_request(user: User, conversation_id: str | None, continue_old: bool = F
         # After a long gap this is a new request, so old messages are not sent to Gemini. The old chat stays in
         # the history. If the user opens that chat from the list and replies, it continues with its context.
         conversation_id, saved["history"] = None, []
-    ctx = Context(query_id=str(uuid.uuid4()), user_id=user.id, conversation_id=conversation_id or str(uuid.uuid4()),
-                  limit_factor=s.limit_factor(user.email))
+    ctx = Context(query_id=str(uuid.uuid4()), user_id=user.id, conversation_id=conversation_id or str(uuid.uuid4()))
     profile = ResumeProfile.model_validate(saved["profile"]) if saved["profile"] else None
     return Request(ctx, profile, saved["history"])
 

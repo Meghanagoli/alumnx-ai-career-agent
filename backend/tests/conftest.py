@@ -8,8 +8,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-os.environ.update(GEMINI_API_KEY="test", ALUMNX_MCP_URL="https://secret-link.invalid/mcp", SUPABASE_URL="https://test.supabase.co",
-                  ADMIN_EMAILS="admin@test.dev", HIGH_LIMIT_EMAILS="reviewer@test.dev", MIN_SIMILARITY="0.15")
+os.environ.update(GEMINI_API_KEY="test", ALUMNX_MCP_URL="https://secret-link.invalid/mcp", MIN_SIMILARITY="0.15")
 
 import pgserver
 import pytest
@@ -17,7 +16,7 @@ from fastapi.testclient import TestClient
 from google.genai import types
 from mcp.server import MCPServer
 
-from app import auth, db, jobs, limits, llm
+from app import db, jobs, limits, llm
 from app.config import get_settings
 from app.main import app
 
@@ -135,20 +134,7 @@ def portal(monkeypatch):
 
 @pytest.fixture
 def login():
-    """login("admin") returns an API client signed in as that user."""
+    """login("one") returns an API client with that visitor's ID."""
     def make(name="user"):
-        client = TestClient(app)
-        user = auth.User(id=str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), email=f"{name}@test.dev")
-        client.headers["Authorization"] = f"Bearer {name}"
-        users[name] = user
-        return client
-
-    users = {}
-    from fastapi import Request
-
-    def fake_user(request: Request):
-        return users[request.headers["Authorization"].split()[1]]
-
-    app.dependency_overrides[auth.current_user] = fake_user
-    yield make
-    app.dependency_overrides.clear()
+        return TestClient(app, headers={"X-Visitor-Id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name))})
+    return make

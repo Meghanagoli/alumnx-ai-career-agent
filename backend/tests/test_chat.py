@@ -156,27 +156,23 @@ def test_message_length_is_limited(gemini, login):
     assert not gemini.calls
 
 
-def test_minute_limit_blocks_before_gemini_and_reviewer_has_more(gemini, login):
-    client, reviewer = login(), login("reviewer")
-    for _ in range(22):
+def test_minute_limit_blocks_before_gemini(gemini, login):
+    client = login()
+    for _ in range(11):
         gemini.text("Hello!")
-    codes = [ask(client, "hi").status_code for _ in range(11)]
-    assert codes == [200] * 10 + [429] and len(gemini.calls) == 10
-    assert [ask(reviewer, "hi").status_code for _ in range(12)] == [200] * 12
+    assert [ask(client, "hi").status_code for _ in range(11)] == [200] * 10 + [429] and len(gemini.calls) == 10
+    assert ask(login("other"), "hi").status_code == 200
 
 
-def test_daily_message_token_and_cost_limits(gemini, login, monkeypatch):
-    client, settings = login(), get_settings()
-    monkeypatch.setattr(settings, "user_tokens_per_day", 500)
-    assert "usage limit" in ask(client, "hi").json()["detail"]
-    monkeypatch.undo()
-    monkeypatch.setattr("app.llm.client", lambda: gemini)
-    monkeypatch.setattr(settings, "app_cost_per_day_inr", 0.001)
-    assert ask(client, "hi").status_code == 429
-    monkeypatch.setattr(settings, "app_cost_per_day_inr", 10)
-    monkeypatch.setattr(settings, "user_messages_per_day", 2)
-    assert "message limit" in ask(client, "hi").json()["detail"]
-    assert not gemini.calls
+def test_daily_cost_limit_is_shared_by_everyone(gemini, login, monkeypatch):
+    gemini.text("Hello!")
+    assert ask(login("one"), "hi").status_code == 200
+    monkeypatch.setattr(get_settings(), "app_cost_per_day_inr", 20)
+    db.run("update call_logs set cost_usd = 20.0 / 93 where kind = 'gemini'")
+    for name in ("one", "two"):
+        response = ask(login(name), "hi")
+        assert response.status_code == 429 and "daily usage limit" in response.json()["detail"]
+    assert len(gemini.calls) == 1
 
 
 def test_ip_limit(gemini, login, monkeypatch):
@@ -288,16 +284,6 @@ def test_an_answer_that_was_cut_off_is_asked_for_again(gemini, login):
     gemini.kb("Rs 5000.")
     assert ask(login(), "fees").json()["message"]["content"] == "Rs 5000."
     assert "at most 200 words" in gemini.calls[-1].contents[0].parts[0].text
-
-
-def test_reviewers_have_a_larger_daily_budget(gemini, login, monkeypatch):
-    for _ in range(3):
-        gemini.text("Hello!")
-    assert ask(login("one"), "hi").status_code == 200
-    monkeypatch.setattr(get_settings(), "app_cost_per_day_inr", 1)
-    db.run("update call_logs set cost_usd = 1.2 / 93 where kind = 'gemini'")
-    assert ask(login("one"), "hi").status_code == 429
-    assert ask(login("reviewer"), "hi").status_code == 200
 
 
 def test_busy_gemini_gives_a_clear_message(gemini, login):

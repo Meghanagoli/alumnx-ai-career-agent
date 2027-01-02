@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import agent, analytics, db
-from .auth import User, admin_user, current_user
+from .auth import User, current_user
 from .config import get_settings
 from .limits import LimitReached, check_ip
 from .llm import AIUnavailable
@@ -21,13 +21,22 @@ logger = logging.getLogger("uvicorn.error")
 app = FastAPI(title="Alumnx AI Knowledge and Career Agent")
 app.add_middleware(
     CORSMiddleware, allow_origins=[o.strip() for o in get_settings().frontend_origins.split(",") if o.strip()],
-    allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"])
+    allow_methods=["GET", "POST", "DELETE"], allow_headers=["X-Visitor-Id", "Content-Type"])
+
+
+def visitor_ip(request: Request) -> str:
+    # Render puts the visitor's address first. It can be faked, so the daily cost limit is the main protection.
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
 
 
 def ip_limit(request: Request) -> None:
-    # Render puts the visitor's address first. It can be faked, so per-user limits are the main protection.
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    check_ip(forwarded or (request.client.host if request.client else "unknown"))
+    check_ip(visitor_ip(request))
+
+
+def dashboard_limit(request: Request) -> None:
+    # Counted apart from the chat, so looking at the dashboard never blocks a question.
+    check_ip(f"dashboard {visitor_ip(request)}")
 
 
 @app.exception_handler(LimitReached)
@@ -93,7 +102,7 @@ def health():
 @app.get("/api/me")
 def me(user: User = Depends(current_user)):
     profile = db.row("select updated_at from resume_profiles where user_id = %s", user.id)
-    return {"email": user.email, "is_admin": user.is_admin, "resume_updated_at": profile and profile["updated_at"]}
+    return {"resume_updated_at": profile and profile["updated_at"]}
 
 
 @app.delete("/api/resume")
@@ -162,22 +171,23 @@ def feedback(body: FeedbackRequest, user: User = Depends(current_user)):
     return saved
 
 
-@app.get("/api/analytics/overview", dependencies=[Depends(admin_user)])
+# The dashboard is open to everyone and shows all chats.
+@app.get("/api/analytics/overview", dependencies=[Depends(dashboard_limit)])
 def analytics_overview(days: int | None = Query(None, ge=1, le=365)):
     return analytics.overview(days)
 
 
-@app.post("/api/analytics/refresh", dependencies=[Depends(admin_user)])
+@app.post("/api/analytics/refresh", dependencies=[Depends(dashboard_limit)])
 def analytics_refresh():
     return analytics.refresh_sentiment()
 
 
-@app.get("/api/analytics/conversations", dependencies=[Depends(admin_user)])
+@app.get("/api/analytics/conversations", dependencies=[Depends(dashboard_limit)])
 def analytics_conversations(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), days: int | None = Query(None, ge=1, le=365)):
     return analytics.conversations(limit, offset, days)
 
 
-@app.get("/api/analytics/conversations/{conversation_id}", dependencies=[Depends(admin_user)])
+@app.get("/api/analytics/conversations/{conversation_id}", dependencies=[Depends(dashboard_limit)])
 def analytics_conversation(conversation_id: UUID):
     found = analytics.conversation(str(conversation_id))
     if not found:
